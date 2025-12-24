@@ -1,0 +1,72 @@
+# =====================
+# Node / Package managers
+# =====================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# =====================
+# Build outputs
+# =====================
+dist/
+build/
+out/
+.release/
+electron/dist/
+electron/out/
+
+# =====================
+# Electron specific
+# =====================
+*.asar
+*.exe
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+
+# =====================
+# Environment variables
+# =====================
+.env
+.env.*
+!.env.example
+
+# =====================
+# Logs
+# =====================
+logs/
+*.log
+
+# =====================
+# OS / Editor
+# =====================
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# =====================
+# TypeScript
+# =====================
+*.tsbuildinfo
+
+# =====================
+# Cache / temp
+# =====================
+.cache/
+.temp/
+.tmp/
+coverage/
+
+# =====================
+# Electron preload build
+# =====================
+preload/dist/
+
+# =====================
+# Optional
+# =====================
+*.lock
