@@ -3,12 +3,14 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
+    "start": "npx ts-node template-maker.ts",
+    "type-check": "npx tsc template-maker.ts --noEmit --esModuleInterop --skipLibCheck --moduleResolution node --target es2020",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "Cross-platform desktop application template generator v2",
   "dependencies": {
     "chalk": "^4.0.0",
     "fs-extra": "^11.3.3",
@@ -17,7 +19,8 @@
   "devDependencies": {
     "@types/fs-extra": "^11.0.4",
     "@types/inquirer": "^9.0.9",
-    "@types/node": "^25.0.3",
-    "typescript": "^5.9.3"
+    "@types/node": "^22.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.7.3"
   }
 }

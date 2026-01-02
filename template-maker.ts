@@ -8,7 +8,7 @@
  * - Multiple language support (TypeScript/JavaScript/Rust)
  * - Backend options (Node.js/Bun)
  * - UI frameworks (React/Vue/Vanilla)
- * - Design systems (Tailwind/Bootstrap/MUI/etc)
+ * - Design systems (Tailwind/Bootstrap/Sass/etc)
  * - Desktop frameworks (Electron/Tauri)
  * - Multi-architecture builds
  * - GitHub Actions CI/CD
@@ -34,6 +34,10 @@ interface ProjectConfig {
   secureIPC: boolean;
   autoHotReload: boolean;
   targetPlatforms: string[];
+  buildUniversalMacOS: boolean;
+  buildUniversalWindows: boolean;
+  buildUniversalBSD: boolean;
+  dependencyFolders: Array<{ name: string; platforms: string[] }>;
   moduleVersions: Record<string, string>;
 }
 
@@ -59,7 +63,16 @@ const DEFAULT_VERSIONS = {
   vite: 'latest',
   webpack: 'latest',
   inquirer: 'latest',
-  'electron-builder': 'latest'
+  'electron-builder': 'latest',
+  tauri: 'latest',
+  'tauri-build': 'latest',
+  'tauri-apps-api': 'latest',
+  mui: 'latest',
+  chakra: 'latest',
+  antd: 'latest',
+  bootstrap: 'latest',
+  sass: 'latest',
+  fluentui: 'latest'
 };
 
 async function main() {
@@ -166,6 +179,42 @@ async function collectProjectConfig(): Promise<ProjectConfig> {
     },
     {
       type: 'confirm',
+      name: 'buildUniversalMacOS',
+      message: 'Build universal macOS installer (x64 + arm64)?',
+      default: false,
+      when: (answers) => {
+        const platforms = answers.targetPlatforms || [];
+        return platforms.includes('macos_x64') && platforms.includes('macos_arm64');
+      }
+    },
+    {
+      type: 'confirm',
+      name: 'buildUniversalWindows',
+      message: 'Build universal Windows installer (x64 + x32 + arm64)?',
+      default: false,
+      when: (answers) => {
+        const platforms = answers.targetPlatforms || [];
+        return platforms.filter((p: string) => p.startsWith('windows_')).length > 1;
+      }
+    },
+    {
+      type: 'confirm',
+      name: 'buildUniversalBSD',
+      message: 'Build universal BSD installer (x64 + arm64)?',
+      default: false,
+      when: (answers) => {
+        const platforms = answers.targetPlatforms || [];
+        return platforms.includes('bsd_x64') && platforms.includes('bsd_arm64');
+      }
+    },
+    {
+      type: 'confirm',
+      name: 'addDependencyFolders',
+      message: 'Add cross-platform dependency folders (e.g., for JRE, native libs)?',
+      default: false
+    },
+    {
+      type: 'confirm',
       name: 'customVersions',
       message: 'Customize module versions?',
       default: false
@@ -203,9 +252,62 @@ async function collectProjectConfig(): Promise<ProjectConfig> {
         message: 'Electron version:',
         default: 'latest',
         when: () => answers.desktopFramework === 'Electron'
+      },
+      {
+        type: 'input',
+        name: 'tauri',
+        message: 'Tauri version:',
+        default: 'latest',
+        when: () => answers.desktopFramework === 'Tauri'
+      },
+      {
+        type: 'input',
+        name: 'tailwind',
+        message: 'Tailwind CSS version:',
+        default: 'latest',
+        when: () => answers.designSystem?.includes('tailwind')
       }
     ]);
     moduleVersions = { ...moduleVersions, ...versionAnswers };
+  }
+
+  // Collect dependency folders if requested
+  const dependencyFolders: Array<{ name: string; platforms: string[] }> = [];
+
+  if (answers.addDependencyFolders) {
+    const { folderCount } = await inquirer.prompt([
+      {
+        type: 'number',
+        name: 'folderCount',
+        message: 'How many dependency folders to create?',
+        default: 1,
+        validate: (input: number) => input > 0 || 'Must be at least 1'
+      }
+    ]);
+
+    for (let i = 0; i < folderCount; i++) {
+      const folderConfig = await inquirer.prompt([
+        {
+          type: 'input',
+          name: 'name',
+          message: `Name for dependency folder ${i + 1}:`,
+          default: i === 0 ? 'jre' : `dependencies${i + 1}`,
+          validate: (input: string) => input.length > 0 || 'Folder name is required'
+        },
+        {
+          type: 'checkbox',
+          name: 'platforms',
+          message: `Select platforms for this folder:`,
+          choices: answers.targetPlatforms.map((p: string) => ({ name: p, checked: true })),
+          validate: (input: string[]) => input.length > 0 || 'Select at least one platform'
+        }
+      ]);
+
+      dependencyFolders.push({
+        name: folderConfig.name,
+        platforms: folderConfig.platforms
+      });
+    }
   }
 
   return {
@@ -219,6 +321,10 @@ async function collectProjectConfig(): Promise<ProjectConfig> {
     secureIPC: answers.secureIPC,
     autoHotReload: answers.autoHotReload,
     targetPlatforms: answers.targetPlatforms,
+    buildUniversalMacOS: answers.buildUniversalMacOS || false,
+    buildUniversalWindows: answers.buildUniversalWindows || false,
+    buildUniversalBSD: answers.buildUniversalBSD || false,
+    dependencyFolders,
     moduleVersions
   };
 }
@@ -267,8 +373,6 @@ async function generateProject(config: ProjectConfig) {
 async function createProjectStructure(projectPath: string, config: ProjectConfig) {
   const dirs = [
     'src',
-    'src/main',
-    'src/preload',
     'src/renderer',
     'dist',
     'scripts',
@@ -276,8 +380,21 @@ async function createProjectStructure(projectPath: string, config: ProjectConfig
     'docs'
   ];
 
+  if (config.desktopFramework === 'tauri') {
+    dirs.push('src-tauri', 'src-tauri/src', 'src-tauri/icons');
+  } else {
+    dirs.push('src/main', 'src/preload');
+  }
+
   config.targetPlatforms.forEach(platform => {
     dirs.push(`dist/${platform}`);
+  });
+
+  // Add dependency folders with platform-specific subdirectories
+  config.dependencyFolders.forEach(folder => {
+    folder.platforms.forEach(platform => {
+      dirs.push(`${folder.name}/${platform}`);
+    });
   });
 
   for (const dir of dirs) {
@@ -303,6 +420,9 @@ async function generateConfigFiles(projectPath: string, config: ProjectConfig) {
       'build:windows': 'node scripts/build-windows.js',
       'build:linux': 'node scripts/build-linux.js',
       'build:bsd': 'node scripts/build-bsd.js',
+      ...(config.buildUniversalMacOS ? { 'build:macos:universal': 'node scripts/build-macos-universal.js' } : {}),
+      ...(config.buildUniversalWindows ? { 'build:windows:universal': 'node scripts/build-windows-universal.js' } : {}),
+      ...(config.buildUniversalBSD ? { 'build:bsd:universal': 'node scripts/build-bsd-universal.js' } : {}),
       start: config.desktopFramework === 'electron' ? 'electron .' : 'tauri dev',
       lint: 'eslint src --ext .ts,.tsx'
     },
@@ -323,6 +443,9 @@ async function generateConfigFiles(projectPath: string, config: ProjectConfig) {
   if (config.desktopFramework === 'electron') {
     (packageJson.devDependencies as Record<string, string>)['electron'] = config.moduleVersions.electron;
     (packageJson.devDependencies as Record<string, string>)['electron-builder'] = config.moduleVersions['electron-builder'];
+  } else if (config.desktopFramework === 'tauri') {
+    (packageJson.devDependencies as Record<string, string>)['@tauri-apps/cli'] = config.moduleVersions['tauri'];
+    (packageJson.dependencies as Record<string, string>)['@tauri-apps/api'] = config.moduleVersions['tauri-apps-api'];
   }
 
   if (config.hasUI) {
@@ -340,9 +463,28 @@ async function generateConfigFiles(projectPath: string, config: ProjectConfig) {
     }
 
     if (config.designSystem?.includes('tailwind')) {
-      (packageJson.devDependencies as Record<string, string>)['tailwindcss'] = '^3.4.0';
+      (packageJson.devDependencies as Record<string, string>)['tailwindcss'] = config.moduleVersions.tailwind || '^3.4.0';
       (packageJson.devDependencies as Record<string, string>)['autoprefixer'] = 'latest';
       (packageJson.devDependencies as Record<string, string>)['postcss'] = 'latest';
+    }
+
+    if (config.designSystem === 'material ui (mui)') {
+      (packageJson.dependencies as Record<string, string>)['@mui/material'] = 'latest';
+      (packageJson.dependencies as Record<string, string>)['@emotion/react'] = 'latest';
+      (packageJson.dependencies as Record<string, string>)['@emotion/styled'] = 'latest';
+    } else if (config.designSystem === 'chakra ui') {
+      (packageJson.dependencies as Record<string, string>)['@chakra-ui/react'] = 'latest';
+      (packageJson.dependencies as Record<string, string>)['@emotion/react'] = 'latest';
+      (packageJson.dependencies as Record<string, string>)['@emotion/styled'] = 'latest';
+      (packageJson.dependencies as Record<string, string>)['framer-motion'] = 'latest';
+    } else if (config.designSystem === 'ant design') {
+      (packageJson.dependencies as Record<string, string>)['antd'] = 'latest';
+    } else if (config.designSystem === 'bootstrap') {
+      (packageJson.dependencies as Record<string, string>)['bootstrap'] = 'latest';
+    } else if (config.designSystem === 'sass') {
+      (packageJson.devDependencies as Record<string, string>)['sass'] = 'latest';
+    } else if (config.designSystem === 'fluent ui') {
+      (packageJson.dependencies as Record<string, string>)['@fluentui/react'] = 'latest';
     }
   }
 
@@ -487,28 +629,46 @@ module.exports = {
   }
 
   // README.md initial
-  const readme = `# ${config.projectName}
-
-Generated with Cross-Platform Desktop App Template Generator v2
-
-## Features
-- Language: ${config.language}
-- Backend: ${config.backend}
-- Desktop Framework: ${config.desktopFramework}
-- UI Framework: ${config.uiFramework || 'None'}
-- Design System: ${config.designSystem || 'None'}
-
-## Getting Started
-
-\`\`\`bash
-npm install
-npm run dev
-\`\`\`
-
-See [docs/README.md](docs/README.md) for complete documentation.
-`;
+  const readme = "# " + config.projectName + "\n\n" +
+    "Generated with Cross-Platform Desktop App Template Generator v2\n\n" +
+    "## Features\n" +
+    "- Language: " + config.language + "\n" +
+    "- Backend: " + config.backend + "\n" +
+    "- Desktop Framework: " + config.desktopFramework + "\n" +
+    "- UI Framework: " + (config.uiFramework || 'None') + "\n" +
+    "- Design System: " + (config.designSystem || 'None') + "\n\n" +
+    "## Getting Started\n\n" +
+    "```bash\n" +
+    "npm install\n" +
+    "npm run dev\n" +
+    "```\n\n" +
+    "See [docs/README.md](docs/README.md) for complete documentation.\n";
 
   await fs.writeFile(path.join(projectPath, 'README.md'), readme);
+
+  // NSIS script for universal installer JRE detection
+  if (config.buildUniversalWindows) {
+    const jreConfig = config.dependencyFolders.find(f => f.name.toLowerCase() === 'jre');
+    const nsisCustomScript = `
+!macro customInstall
+  ${jreConfig ? `
+  DetailPrint "Detecting architecture for JRE installation..."
+  \${If} \${IsNativeAMD64}
+    SetOutPath "$INSTDIR\\jre"
+    File /r "jre\\windows_x64\\*"
+  \${ElseIf} \${IsNativeARM64}
+    SetOutPath "$INSTDIR\\jre"
+    File /r "jre\\windows_arm64\\*"
+  \${ElseIf} \${IsNativeIA32}
+    SetOutPath "$INSTDIR\\jre"
+    File /r "jre\\windows_ia32\\*"
+  \${EndIf}
+  ` : ''}
+!macroend
+    `.trim();
+    await fs.ensureDir(path.join(projectPath, 'build'));
+    await fs.writeFile(path.join(projectPath, 'build/installer.nsh'), nsisCustomScript);
+  }
 }
 
 async function generateSourceFiles(projectPath: string, config: ProjectConfig) {
@@ -624,82 +784,231 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 
     await fs.writeFile(path.join(projectPath, 'src/renderer/App.tsx'), appTsx);
     await fs.writeFile(path.join(projectPath, 'src/renderer/main.tsx'), mainTsx);
+  } else if (config.hasUI && config.uiFramework === 'vue') {
+    const appVue = `
+<script setup lang="ts">
+// Welcome to ${config.projectName}
+</script>
 
-    const indexHtml = `
+<template>
+  <div class="app">
+    <h1>Welcome to {{ '${config.projectName}' }}</h1>
+    <p>Your cross-platform desktop app with Vue is ready!</p>
+  </div>
+</template>
+
+<style scoped>
+.app {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+}
+</style>
+`.trim();
+
+    const mainTs = `
+import { createApp } from 'vue';
+import App from './App.vue';
+import './index.css';
+
+createApp(App).mount('#root');
+`.trim();
+
+    await fs.writeFile(path.join(projectPath, 'src/renderer/App.vue'), appVue);
+    await fs.writeFile(path.join(projectPath, 'src/renderer/main.ts'), mainTs);
+  } else if (config.hasUI && config.uiFramework === 'vanilla') {
+    const mainJs = `
+document.querySelector('#root')!.innerHTML = \`
+  <div class="app">
+    <h1>Welcome to ${config.projectName}</h1>
+    <p>Your cross-platform desktop app with Vanilla JS is ready!</p>
+  </div>
+\`;
+`.trim();
+    await fs.writeFile(path.join(projectPath, 'src/renderer/main.ts'), mainJs);
+  }
+
+  // index.html
+  const html = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${config.projectName}</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>${config.projectName}</title>
 </head>
 <body>
-  <div id="root"></div>
-  <script type="module" src="/src/renderer/main.tsx"></script>
+    <div id="root"></div>
+    <script type="module" src="/src/renderer/main.${config.language === 'typescript' ? 'tsx' : 'js'}"></script>
 </body>
 </html>
 `.trim();
+  await fs.writeFile(path.join(projectPath, 'index.html'), html);
 
-    await fs.writeFile(path.join(projectPath, 'index.html'), indexHtml);
+  // Tauri/Rust Source Files
+  if (config.language === 'rust' || config.desktopFramework === 'tauri') {
+    const cargoToml = `
+[package]
+name = "${config.projectName}"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2021"
+rust-version = "1.60"
 
-    // Generate CSS file
-    let cssContent = '';
-    if (config.designSystem?.includes('tailwind')) {
-      cssContent = `@tailwind base;
+[build-dependencies]
+tauri-build = "1.4"
+
+[dependencies]
+tauri = { version = "1.4", features = ["shell-open"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[features]
+# this feature is used for production builds or when \`devPath\` points to the filesystem
+# DO NOT REMOVE!!
+custom-protocol = ["tauri/custom-protocol"]
+`.trim();
+
+    const mainRust = `
+// Prevents additional console window on Windows in release, DO NOT REMOVE!!
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+fn main() {
+  tauri::Builder::default()
+    .run(tauri::generate_context!())
+    .expect("error while running tauri application");
+}
+`.trim();
+
+    const tauriConfig = `
+{
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devPath": "http://localhost:5173",
+    "distDir": "../dist/renderer"
+  },
+  "package": {
+    "productName": "${config.projectName}",
+    "version": "0.1.0"
+  },
+  "tauri": {
+    "allowlist": {
+      "all": true
+    },
+    "bundle": {
+      "active": true,
+      "category": "DeveloperTool",
+      "copyright": "",
+      "externalBin": [],
+      "icon": [
+        "icons/32x32.png",
+        "icons/128x128.png",
+        "icons/128x128@2x.png",
+        "icons/icon.icns",
+        "icons/icon.ico"
+      ],
+      "identifier": "com.${config.projectName}.app",
+      "longDescription": "",
+      "macOS": {
+        "entitlements": null,
+        "exceptionDomain": "",
+        "frameworks": [],
+        "signingIdentity": null,
+        "providerBundleIdentifier": null
+      },
+      "resources": [],
+      "shortDescription": "",
+      "targets": "all",
+      "windows": {
+        "certificateThumbprint": null,
+        "digestAlgorithm": "sha256",
+        "timestampServer": ""
+      }
+    },
+    "security": {
+      "csp": null
+    },
+    "updater": {
+      "active": false
+    },
+    "windows": [
+      {
+        "fullscreen": false,
+        "height": 600,
+        "resizable": true,
+        "title": "${config.projectName}",
+        "width": 800
+      }
+    ]
+  }
+}
+`.trim();
+
+    await fs.ensureDir(path.join(projectPath, 'src-tauri'));
+    await fs.ensureDir(path.join(projectPath, 'src-tauri/src'));
+    await fs.writeFile(path.join(projectPath, 'src-tauri/Cargo.toml'), cargoToml);
+    await fs.writeFile(path.join(projectPath, 'src-tauri/src/main.rs'), mainRust);
+    await fs.writeFile(path.join(projectPath, 'src-tauri/tauri.conf.json'), tauriConfig);
+  }
+
+  // Generate CSS file
+  let cssContent = '';
+  if (config.designSystem?.includes('tailwind')) {
+    cssContent = `
+@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 .app {
-  @apply min-h-screen flex flex-col items-center justify-center;
-  @apply bg-gradient-to-br from-blue-50 to-indigo-100;
+  @apply min-h-screen flex flex-col items-center justify-center bg-gray-100;
 }
 
 h1 {
-  @apply text-4xl font-bold text-gray-800 mb-4;
+  @apply text-4xl font-bold text-blue-600 mb-4;
 }
 
 p {
   @apply text-lg text-gray-600;
 }
-`;
-    } else {
-      cssContent = `* {
+`.trim();
+  } else {
+    cssContent = `
+* {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+  background-color: #f0f2f5;
 }
 
 .app {
-  min-height: 100vh;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
+  height: 100vh;
 }
 
 h1 {
-  font-size: 3rem;
+  color: #1890ff;
   margin-bottom: 1rem;
+  font-size: 2.5rem;
 }
 
 p {
   font-size: 1.25rem;
 }
-`;
-    }
-
-    await fs.writeFile(path.join(projectPath, 'src/renderer/index.css'), cssContent);
+`.trim();
   }
+
+  await fs.writeFile(path.join(projectPath, 'src/renderer/index.css'), cssContent);
 }
 
 async function generateBuildScripts(projectPath: string, config: ProjectConfig) {
@@ -707,8 +1016,6 @@ async function generateBuildScripts(projectPath: string, config: ProjectConfig) 
   const buildAllScript = `
 const { execSync } = require('child_process');
 const platforms = ${JSON.stringify(config.targetPlatforms)};
-
-console.log('Building for all platforms...');
 
 platforms.forEach(platform => {
   console.log(\`Building for \${platform}...\`);
@@ -718,8 +1025,6 @@ platforms.forEach(platform => {
     console.error(\`Failed to build for \${platform}\`, error);
   }
 });
-
-console.log('All builds complete!');
 `.trim();
 
   await fs.writeFile(
@@ -732,7 +1037,7 @@ console.log('All builds complete!');
 const builder = require('electron-builder');
 
 builder.build({
-  targets: builder.Platform.WINDOWS.createTarget(['nsis', 'portable'], builder.Arch.x64, builder.Arch.ia32, builder.Arch.arm64),
+  targets: builder.Platform.WINDOWS.createTarget(['nsis'], builder.Arch.x64, builder.Arch.ia32, builder.Arch.arm64),
   config: {
     appId: 'com.${config.projectName}.app',
     productName: '${config.projectName}',
@@ -740,7 +1045,10 @@ builder.build({
       output: 'dist/installers/windows'
     },
     win: {
-      target: ['nsis', 'portable']
+      target: [{
+        target: 'nsis',
+        arch: ['x64', 'ia32', 'arm64']
+      }]
     }
   }
 }).then(() => {
@@ -759,7 +1067,7 @@ builder.build({
 const builder = require('electron-builder');
 
 builder.build({
-  targets: builder.Platform.MAC.createTarget(['dmg', 'zip'], builder.Arch.x64, builder.Arch.arm64),
+  targets: builder.Platform.MAC.createTarget(['dmg', 'pkg'], builder.Arch.x64, builder.Arch.arm64),
   config: {
     appId: 'com.${config.projectName}.app',
     productName: '${config.projectName}',
@@ -767,8 +1075,8 @@ builder.build({
       output: 'dist/installers/macos'
     },
     mac: {
-      target: ['dmg', 'zip'],
-      category: 'public.app-category.utilities'
+      target: ['dmg', 'pkg'],
+      arch: ['x64', 'arm64']
     }
   }
 }).then(() => {
@@ -796,7 +1104,7 @@ builder.build({
     },
     linux: {
       target: ['AppImage', 'deb', 'rpm'],
-      category: 'Utility'
+      arch: ['x64', 'arm64']
     }
   }
 }).then(() => {
@@ -816,7 +1124,7 @@ builder.build({
 const builder = require('electron-builder');
 
 builder.build({
-  targets: builder.Platform.LINUX.createTarget(['freebsd'], builder.Arch.x64, builder.Arch.arm64, builder.Arch.ia32),
+  targets: builder.Platform.LINUX.createTarget(['tar.gz'], builder.Arch.x64, builder.Arch.arm64),
   config: {
     appId: 'com.${config.projectName}.app',
     productName: '${config.projectName}',
@@ -824,12 +1132,12 @@ builder.build({
       output: 'dist/installers/bsd'
     },
     linux: {
-      target: ['freebsd'],
-      category: 'Utility'
+      target: ['tar.gz'],
+      arch: ['x64', 'arm64']
     }
   }
 }).then(() => {
-  console.log('BSD installer created!');
+  console.log('BSD package created!');
 }).catch(error => {
   console.error('Error creating BSD installer:', error);
 });
@@ -839,31 +1147,157 @@ builder.build({
     path.join(projectPath, 'scripts/build-bsd.js'),
     bsdInstallerScript
   );
+
+  // Universal installer scripts
+  if (config.buildUniversalMacOS) {
+    const macExtraResources = config.dependencyFolders.map(folder => ({
+      from: `${folder.name}/macos_\${arch}`,
+      to: folder.name,
+      filter: ['**/*']
+    }));
+
+    const macUniversalScript = `
+const builder = require('electron-builder');
+
+builder.build({
+  targets: builder.Platform.MAC.createTarget(['dmg'], builder.Arch.universal),
+  config: {
+    appId: 'com.${config.projectName}.app',
+    productName: '${config.projectName}',
+    directories: {
+      output: 'dist/installers/macos-universal'
+    },
+    mac: {
+      target: 'dmg',
+      arch: 'universal'
+    },
+    extraResources: ${JSON.stringify(macExtraResources, null, 2)}
+  }
+}).then(() => {
+  console.log('macOS Universal installer created!');
+}).catch(error => {
+  console.error('Error creating macOS Universal installer:', error);
+});
+`.trim();
+
+    await fs.writeFile(
+      path.join(projectPath, 'scripts/build-macos-universal.js'),
+      macUniversalScript
+    );
+  }
+
+  if (config.buildUniversalWindows) {
+    const winExtraResources = config.dependencyFolders.map(folder => ({
+      from: `${folder.name}/windows_\${arch}`,
+      to: folder.name,
+      filter: ['**/*']
+    }));
+
+    const winUniversalScript = `
+const builder = require('electron-builder');
+const fs = require('fs');
+const path = require('path');
+
+// Manually handle x32 to ia32 mapping for electron-builder
+const foldersToCheck = ${JSON.stringify(config.dependencyFolders.map(f => f.name))};
+foldersToCheck.forEach(folder => {
+  const x32Path = path.join(process.cwd(), folder, 'windows_x32');
+  const ia32Path = path.join(process.cwd(), folder, 'windows_ia32');
+  
+  if (fs.existsSync(x32Path) && !fs.existsSync(ia32Path)) {
+    console.log(\`Creating symlink for \${folder}: x32 -> ia32\`);
+    try {
+      fs.symlinkSync(x32Path, ia32Path, 'junction');
+    } catch (e) {
+      console.error(\`Failed to create symlink for \${folder}\`, e);
+    }
+  }
+});
+
+builder.build({
+  targets: builder.Platform.WINDOWS.createTarget(['nsis'], builder.Arch.x64, builder.Arch.ia32, builder.Arch.arm64),
+  config: {
+    appId: 'com.${config.projectName}.app',
+    productName: '${config.projectName}',
+    directories: {
+      output: 'dist/installers/windows-universal'
+    },
+    win: {
+      target: [{
+        target: 'nsis',
+        arch: ['x64', 'ia32', 'arm64']
+      }]
+    },
+    extraResources: ${JSON.stringify(winExtraResources, null, 2)},
+    nsis: {
+      createStartMenuShortcut: true,
+      include: 'build/installer.nsh'
+    }
+  }
+}).then(() => {
+  console.log('Windows Universal installer created!');
+}).catch(error => {
+  console.error('Error creating Windows Universal installer:', error);
+});
+`.trim();
+
+    await fs.writeFile(
+      path.join(projectPath, 'scripts/build-windows-universal.js'),
+      winUniversalScript
+    );
+  }
+
+  if (config.buildUniversalBSD) {
+    const bsdUniversalScript = `
+const builder = require('electron-builder');
+
+// BSD universal build with architecture detection
+builder.build({
+  targets: builder.Platform.LINUX.createTarget(['tar.gz'], builder.Arch.x64, builder.Arch.arm64),
+  config: {
+    appId: 'com.${config.projectName}.app',
+    productName: '${config.projectName}',
+    directories: {
+      output: 'dist/installers/bsd-universal'
+    },
+    linux: {
+      target: ['tar.gz'],
+      arch: ['x64', 'arm64']
+    }
+  }
+}).then(() => {
+  console.log('BSD Universal package created!');
+}).catch(error => {
+  console.error('Error creating BSD Universal installer:', error);
+});
+`.trim();
+
+    await fs.writeFile(
+      path.join(projectPath, 'scripts/build-bsd-universal.js'),
+      bsdUniversalScript
+    );
+  }
 }
 
 async function generateGitHubActions(projectPath: string, config: ProjectConfig) {
-  // Build matrix entries based on target platforms
-  const matrixEntries: string[] = [];
-
   const platformMap = {
     macos_x64: { os: 'macos-latest', platform: 'macos', arch: 'x64' },
     macos_arm64: { os: 'macos-latest', platform: 'macos', arch: 'arm64' },
     windows_x64: { os: 'windows-latest', platform: 'windows', arch: 'x64' },
     windows_arm64: { os: 'windows-latest', platform: 'windows', arch: 'arm64' },
-    windows_x32: { os: 'windows-latest', platform: 'windows', arch: 'x32' },
+    windows_x32: { os: 'windows-latest', platform: 'windows', arch: 'ia32' },
     linux_x64: { os: 'ubuntu-latest', platform: 'linux', arch: 'x64' },
     linux_arm64: { os: 'ubuntu-latest', platform: 'linux', arch: 'arm64' },
     bsd_x64: { os: 'ubuntu-latest', platform: 'bsd', arch: 'x64' },
     bsd_arm64: { os: 'ubuntu-latest', platform: 'bsd', arch: 'arm64' },
-    bsd_x32: { os: 'ubuntu-latest', platform: 'bsd', arch: 'x32' }
+    bsd_x32: { os: 'ubuntu-latest', platform: 'bsd', arch: 'ia32' }
   };
 
+  const matrixEntries: string[] = [];
   config.targetPlatforms.forEach(platform => {
     const entry = platformMap[platform as keyof typeof platformMap];
     if (entry) {
-      matrixEntries.push(`          - os: ${entry.os}
-            platform: ${entry.platform}
-            arch: ${entry.arch}`);
+      matrixEntries.push(`          - os: ${entry.os}\n            platform: ${entry.platform}\n            arch: ${entry.arch}`);
     }
   });
 
@@ -874,7 +1308,6 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 jobs:
   build:
@@ -886,44 +1319,79 @@ ${matrixEntries.join('\n')}
     runs-on: \${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v3
+      - name: Checkout Code
+        uses: actions/checkout@v3
 
       - name: Setup Node.js
         uses: actions/setup-node@v3
         with:
-          node-version: '18'
-          cache: 'npm'
+          node-version: 18
 
-      - name: Install dependencies
+      - name: Install Dependencies
         run: npm ci
 
-      - name: Build application
-        run: npm run build
+      - name: Build Application
+        run: npm run build:\${{ matrix.platform }}
 
-      - name: Build installers
-        run: |
-          npm run build:\${{ matrix.platform }}
-
-      - name: Upload artifacts
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v3
         with:
           name: \${{ matrix.platform }}-\${{ matrix.arch }}-installer
           path: dist/installers/\${{ matrix.platform }}/*
 
-  release:
+${config.buildUniversalMacOS || config.buildUniversalWindows || config.buildUniversalBSD ? `
+  build-universal:
     needs: build
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    strategy:
+      matrix:
+        include:${config.buildUniversalMacOS ? `
+          - os: macos-latest
+            platform: macos
+            script: build:macos:universal` : ''}${config.buildUniversalWindows ? `
+          - os: windows-latest
+            platform: windows
+            script: build:windows:universal` : ''}${config.buildUniversalBSD ? `
+          - os: ubuntu-latest
+            platform: bsd
+            script: build:bsd:universal` : ''}
+
+    runs-on: \${{ matrix.os }}
 
     steps:
-      - uses: actions/download-artifact@v3
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: 18
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Build Universal Installer
+        run: npm run \${{ matrix.script }}
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: \${{ matrix.platform }}-universal-installer
+          path: dist/installers/\${{ matrix.platform }}-universal/*
+` : ''}
+
+  release:
+    needs: ${config.buildUniversalMacOS || config.buildUniversalWindows || config.buildUniversalBSD ? '[build, build-universal]' : 'build'}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Artifacts
+        uses: actions/download-artifact@v3
 
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
           files: |
             **/*.dmg
-            **/*.zip
+            **/*.pkg
             **/*.exe
             **/*.AppImage
             **/*.deb
@@ -939,28 +1407,25 @@ ${matrixEntries.join('\n')}
 }
 
 async function generateDocumentation(projectPath: string, config: ProjectConfig) {
-  const docs = `
-# ${config.projectName} - Complete Documentation
+  const docs = `# ${config.projectName} - Complete Documentation
 
 ## Table of Contents
-1. [Project Overview](#project-overview)
+1. [Introduction](#introduction)
 2. [Architecture](#architecture)
 3. [Development](#development)
 4. [Building](#building)
 5. [Deployment](#deployment)
 6. [Configuration](#configuration)
+7. [Troubleshooting](#troubleshooting)
 
-## Project Overview
+## Introduction
+Welcome to ${config.projectName}! This project is a cross-platform desktop application built with ${config.desktopFramework?.toUpperCase()} and ${config.uiFramework || 'Vanilla UI'}.
 
-This project was generated using the Cross-Platform Desktop App Template Generator v2.
-
-### Configuration
+### Key Specs
 - **Language**: ${config.language}
 - **Backend**: ${config.backend}
-- **Desktop Framework**: ${config.desktopFramework}
-- **UI Framework**: ${config.uiFramework || 'None'}
+- **UI Framework**: ${config.uiFramework || 'Vanilla'}
 - **Design System**: ${config.designSystem || 'None'}
-- **Secure IPC**: ${config.secureIPC ? 'Enabled' : 'Disabled'}
 - **Auto Hot Reload**: ${config.autoHotReload ? 'Enabled' : 'Disabled'}
 
 ### Target Platforms
@@ -968,14 +1433,12 @@ ${config.targetPlatforms.map(p => `- ${p}`).join('\n')}
 
 ## Architecture
 
-### Directory Structure
 \`\`\`
 ${config.projectName}/
 ├── src/
 │   ├── main/          # Main process (Electron/Tauri)
-│   ├── preload/       # Preload scripts
-│   └── renderer/      # UI code
-├── dist/              # Build outputs (per platform)
+│   ├── preload/       # Preload scripts (Electron)
+│   └── renderer/      # UI / Component code
 ├── scripts/           # Build scripts
 ├── .github/workflows/ # CI/CD
 └── docs/              # Documentation
@@ -995,7 +1458,7 @@ This project uses context isolation and secure IPC handlers to communicate betwe
 ## Development
 
 ### Prerequisites
-- Node.js 18+ or Bun
+- Node.js (v16+)
 - npm or yarn
 
 ### Setup
@@ -1034,17 +1497,32 @@ npm run build:all
 npm run build:macos
 npm run build:windows
 npm run build:linux
+npm run build:bsd
 \`\`\`
 
 ### Output Locations
 Built applications are placed in \`dist/installers/<platform>/\`
 
+### Universal Installers
+${config.buildUniversalMacOS ? '- **macOS Universal**: Builds a single installer for both Intel (x64) and Apple Silicon (arm64)' : ''}
+${config.buildUniversalWindows ? '- **Windows Universal**: Builds a multi-architecture installer with JRE selection' : ''}
+${config.buildUniversalBSD ? '- **BSD Universal**: Builds a single package for x64 and arm64 architectures' : ''}
+
+### Cross-Platform Dependencies
+${config.dependencyFolders.length > 0 ? `
+The following dependency folders have been created with platform-specific subdirectories:
+${config.dependencyFolders.map(f => `- **${f.name}**: Contains subfolders for ${f.platforms.join(', ')}`).join('\n')}
+
+Place your platform-specific binaries (like JREs or native libraries) in the corresponding subdirectories.
+` : 'No additional dependency folders configured.'}
+
 ## Deployment
 
 ### GitHub Actions
-This project includes a complete GitHub Actions workflow that:
-- Builds for all target platforms
-- Creates installers
+A complete CI/CD workflow is included in \`.github/workflows/build.yml\`.
+
+- Automatically builds on tag push (v*)
+- Uploads installers as artifacts
 - Publishes releases automatically on git tags
 
 ### Manual Release
@@ -1066,24 +1544,12 @@ Create a \`.env\` file for environment-specific configuration.
 
 ## Troubleshooting
 
-### Common Issues
-
 **Build failures**: Ensure all dependencies are installed with \`npm ci\`
 
 **Platform-specific issues**: Check platform requirements in electron-builder or Tauri docs
 
-**IPC errors**: Verify contextBridge exposure matches main process handlers
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Submit a pull request
-
-## License
-
-MIT License - See LICENSE file for details
+---
+Generated by Antigravity Template Generator
 `.trim();
 
   await fs.writeFile(
@@ -1092,8 +1558,7 @@ MIT License - See LICENSE file for details
   );
 
   // API Documentation
-  const apiDocs = `
-# API Documentation
+  const apiDocs = `# API Documentation
 
 ## Main Process API
 
@@ -1147,4 +1612,4 @@ Edit \`scripts/build-<platform>.js\` to customize build configuration.
   );
 }
 
-main().catch(console.error);
+main();
