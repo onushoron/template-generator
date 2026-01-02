@@ -1,0 +1,47 @@
+{
+  "name": "simple",
+  "version": "1.0.0",
+  "description": "Cross-platform desktop application",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "dev": "concurrently \"npm:dev:*\"",
+    "dev:build": "tsc -w",
+    "dev:start": "electron .",
+    "build": "tsc && npm run build:renderer",
+    "build:renderer": "vite build",
+    "build:all": "npm run build && node scripts/build-all-platforms.js",
+    "build:macos": "node scripts/build-macos.js",
+    "build:windows": "node scripts/build-windows.js",
+    "build:linux": "node scripts/build-linux.js",
+    "build:bsd": "node scripts/build-bsd.js",
+    "build:macos:universal": "node scripts/build-macos-universal.js",
+    "build:windows:universal": "node scripts/build-windows-universal.js",
+    "build:bsd:universal": "node scripts/build-bsd-universal.js",
+    "start": "electron .",
+    "lint": "eslint src --ext .ts,.tsx"
+  },
+  "dependencies": {
+    "react": "latest",
+    "react-dom": "latest"
+  },
+  "devDependencies": {
+    "typescript": "latest",
+    "@types/node": "latest",
+    "concurrently": "latest",
+    "cross-env": "latest",
+    "eslint": "latest",
+    "@typescript-eslint/parser": "latest",
+    "@typescript-eslint/eslint-plugin": "latest",
+    "electron": "latest",
+    "electron-builder": "latest",
+    "vite": "latest",
+    "@vitejs/plugin-react": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "tailwindcss": "latest",
+    "autoprefixer": "latest",
+    "postcss": "latest"
+  },
+  "author": "",
+  "license": "MIT"
+}
